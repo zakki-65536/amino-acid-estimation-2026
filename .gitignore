@@ -5,3 +5,4 @@ result
 configs
 *.xlsx
 __pycache__
+core*

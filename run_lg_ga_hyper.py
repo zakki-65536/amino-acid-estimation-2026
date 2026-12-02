@@ -51,7 +51,7 @@ RANDOM_SEED = 42
 # ============================================================
 
 ESTIMATOR_LR_PAIRS: tuple[tuple[int, float], ...] = (
-    (100, 0.15),
+    (300, 0.03),
     (150, 0.15),
     (200, 0.10),
     (250, 0.10),
@@ -444,7 +444,8 @@ def initialize_population(
 def build_individual_model_params(
     individual: Individual,
     model_random_state: int,
-) -> dict[str, int | float]:
+    balanced: bool = False,
+) -> dict[str, int | float | str]:
     """
     個体のパラメータ遺伝子を LightGBM の設定へ変換する。
 
@@ -452,7 +453,7 @@ def build_individual_model_params(
     各LightGBMはn_jobs=1に固定する。
     run_lightgbm.py のグローバル MODEL_PARAMS は変更しない。
     """
-    return {
+    params: dict[str, int | float | str] = {
         **parameter_genes_to_dict(
             individual.parameter_genes
         ),
@@ -462,6 +463,11 @@ def build_individual_model_params(
         "n_jobs": 1,
         "verbosity": -1,
     }
+
+    if balanced:
+        params["class_weight"] = "balanced"
+
+    return params
 
 
 def create_inner_cv_splits(
@@ -508,6 +514,7 @@ def evaluate_individual_cv_split(
     train_indexes: np.ndarray,
     test_indexes: np.ndarray,
     model_random_state: int,
+    balanced: bool = False,
 ) -> float:
     """
     1 Individual × 1 inner-CV split のLightGBMを1回だけ学習し、
@@ -533,6 +540,7 @@ def evaluate_individual_cv_split(
             model_random_state=(
                 model_random_state
             ),
+            balanced=balanced,
         )
     )
 
@@ -597,6 +605,7 @@ _PROCESS_INNER_SPLITS: list[\
     tuple[np.ndarray, np.ndarray]\
 ] | None = None
 _PROCESS_RANDOM_SEED: int | None = None
+_PROCESS_BALANCED: bool | None = None
 
 
 def initialize_fit_worker(
@@ -611,6 +620,7 @@ def initialize_fit_worker(
         tuple[np.ndarray, np.ndarray]
     ],
     random_seed: int,
+    balanced: bool,
 ) -> None:
     """ProcessPoolの各ワーカーを1回だけ初期化する。"""
     global _PROCESS_X_TRAIN
@@ -619,6 +629,7 @@ def initialize_fit_worker(
     global _PROCESS_INDIVIDUALS
     global _PROCESS_INNER_SPLITS
     global _PROCESS_RANDOM_SEED
+    global _PROCESS_BALANCED
 
     _PROCESS_X_TRAIN = X_train
     _PROCESS_Y_TRAIN = y_train
@@ -626,6 +637,7 @@ def initialize_fit_worker(
     _PROCESS_INDIVIDUALS = individuals
     _PROCESS_INNER_SPLITS = inner_splits
     _PROCESS_RANDOM_SEED = random_seed
+    _PROCESS_BALANCED = balanced
 
 
 def evaluate_fit_job_process(
@@ -654,6 +666,7 @@ def evaluate_fit_job_process(
         or _PROCESS_INDIVIDUALS is None
         or _PROCESS_INNER_SPLITS is None
         or _PROCESS_RANDOM_SEED is None
+        or _PROCESS_BALANCED is None
     ):
         return (
             key,
@@ -674,6 +687,7 @@ def evaluate_fit_job_process(
             train_indexes=train_indexes,
             test_indexes=test_indexes,
             model_random_state=_PROCESS_RANDOM_SEED,
+            balanced=_PROCESS_BALANCED,
         )
 
         return (
@@ -1045,6 +1059,7 @@ def save_ga_summary(
         EvaluationResult,
     ],
     fitness_lambda: float,
+    balanced: bool,
 ) -> Path:
     output_path = (
         output_dir
@@ -1083,6 +1098,11 @@ def save_ga_summary(
             ),
             "fitness_lambda": (
                 fitness_lambda
+            ),
+            "class_weight": (
+                "balanced"
+                if balanced
+                else "none"
             ),
             **parameter_genes_to_record(
                 best_individual.parameter_genes
@@ -1243,6 +1263,7 @@ def run_ga_on_outer_train(
     inner_n_repeats: int,
     random_seed: int,
     process_count: int,
+    balanced: bool,
 ) -> tuple[
     Individual,
     EvaluationResult,
@@ -1452,6 +1473,7 @@ def run_ga_on_outer_train(
                     },
                     inner_splits,
                     random_seed,
+                    balanced,
                 ),
             ) as executor:
                 for (
@@ -1891,6 +1913,7 @@ def run_ga_on_outer_train(
             fitness_lambda=(
                 fitness_lambda
             ),
+            balanced=balanced,
         )
     )
 
@@ -1910,6 +1933,7 @@ def evaluate_outer_test_once(
     all_features: list[str],
     test_indexes: np.ndarray,
     model_random_state: int,
+    balanced: bool,
 ) -> tuple[
     float,
     pd.DataFrame,
@@ -1928,6 +1952,7 @@ def evaluate_outer_test_once(
             model_random_state=(
                 model_random_state
             ),
+            balanced=balanced,
         )
     )
 
@@ -2077,6 +2102,7 @@ def build_run_signature(
     outer_n_repeats: int,
     random_seed: int,
     outer_random_state: int,
+    balanced: bool,
 ) -> str:
     payload = {
         "dataset_hash": (
@@ -2133,6 +2159,11 @@ def build_run_signature(
         "outer_random_state": (
             outer_random_state
         ),
+        "class_weight": (
+            "balanced"
+            if balanced
+            else "none"
+        ),
         "candidate_space_signature": (
             candidate_space_signature()
         ),
@@ -2172,6 +2203,7 @@ def save_outer_fold_result(
     parameter_mutation_rate: float,
     inner_n_splits: int,
     inner_n_repeats: int,
+    balanced: bool,
 ) -> Path:
     output_path = (
         output_dir
@@ -2245,6 +2277,11 @@ def save_outer_fold_result(
             "inner_n_repeats": (
                 inner_n_repeats
             ),
+            "class_weight": (
+                "balanced"
+                if balanced
+                else "none"
+            ),
             "parameter_combination_count": (
                 PARAMETER_COMBINATION_COUNT
             ),
@@ -2261,6 +2298,11 @@ def save_outer_fold_result(
 
     best_parameters_df = pd.DataFrame([
         {
+            "class_weight": (
+                "balanced"
+                if balanced
+                else "none"
+            ),
             **parameter_record,
         }
     ])
@@ -2464,6 +2506,7 @@ def run_genetic_algorithm(
     random_seed: int = RANDOM_SEED,
     outer_random_state: int = OUTER_RANDOM_STATE,
     process_count: int = GA_PROCESS_COUNT,
+    balanced: bool = False,
     output_path: str | Path | None = None,
 ) -> Path:
     if data_path is None:
@@ -2729,6 +2772,7 @@ def run_genetic_algorithm(
             outer_random_state=(
                 outer_random_state
             ),
+            balanced=balanced,
         )
     )
 
@@ -2817,6 +2861,14 @@ def run_genetic_algorithm(
     print(
         f"トーナメントサイズ: "
         f"{tournament_size}"
+    )
+    print(
+        "クラス重み: "
+        + (
+            "balanced"
+            if balanced
+            else "なし"
+        )
     )
     print(
         f"並列プロセス数: "
@@ -3040,6 +3092,7 @@ def run_genetic_algorithm(
             process_count=(
                 process_count
             ),
+            balanced=balanced,
         )
 
         (
@@ -3064,6 +3117,7 @@ def run_genetic_algorithm(
                 fold_ga_seed
                 + 1_000_000
             ),
+            balanced=balanced,
         )
 
         predictions.insert(
@@ -3146,6 +3200,7 @@ def run_genetic_algorithm(
                 inner_n_repeats=(
                     inner_n_repeats
                 ),
+                balanced=balanced,
             )
         )
 
@@ -3477,6 +3532,16 @@ def main() -> None:
     )
 
     parser.add_argument(
+        "--balanced",
+        action="store_true",
+        help=(
+            "LightGBMのclass_weightを"
+            "'balanced'に設定する。"
+            "未指定時はクラス重み付けなし"
+        ),
+    )
+
+    parser.add_argument(
         "--output",
         default=None,
         help="結果保存ディレクトリ",
@@ -3532,6 +3597,7 @@ def main() -> None:
         process_count=(
             args.processes
         ),
+        balanced=args.balanced,
         output_path=args.output,
     )
 
